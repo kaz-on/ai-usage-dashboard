@@ -17,6 +17,21 @@ const fromInput = requiredElement('#filters [name="from"]', HTMLInputElement);
 const toInput = requiredElement('#filters [name="to"]', HTMLInputElement);
 const periodButtons = form.querySelectorAll("button[data-months]");
 const dashboard = requiredElement("#dashboard", HTMLElement);
+const claude = dashboard.dataset.provider === "claude";
+const scopeName = claude ? "Workspace" : "プロジェクト";
+const apiBase = claude ? "/api/claude" : "/api";
+const syncButton = requiredElement("#sync-button", HTMLButtonElement);
+const syncEnabled = !syncButton.disabled;
+/** @type {Record<string, string>} */
+const productNames = {
+  messages_api: "Messages API",
+  message_batches_api: "Message Batches API",
+  managed_agents_api: "Managed Agents API",
+  claude_code: "Claude Code",
+  claude_console: "Claude Console",
+  chat: "Claude Chat",
+  cowork: "Claude Cowork",
+};
 const message = requiredElement("#message", HTMLParagraphElement);
 const submitButton = requiredElement("#filter-submit", HTMLButtonElement);
 const currencySelect = requiredElement("#cost-currency", HTMLSelectElement);
@@ -29,6 +44,9 @@ const granularityLabels = { day: "日次", week: "週次", month: "月次" };
 /** @type {DashboardData | null} */
 let currentData = null;
 let selectedCurrency = "";
+let appliedParams = params();
+let syncPoll = 0;
+let loadId = 0;
 
 Chart.defaults.color = "#8f9ba7";
 Chart.defaults.borderColor = "#29313a";
@@ -86,40 +104,56 @@ function formatCurrency(value, currency, compact = false) {
       style: "currency",
       currency: currency.toUpperCase(),
       notation: compact ? "compact" : "standard",
-      maximumFractionDigits: compact ? 1 : undefined,
+      maximumFractionDigits: compact ? 1
+        : claude && Number(value) !== 0 && Math.abs(Number(value)) < 0.01 ? 8 : undefined,
     }).format(Number(value));
   } catch (_) {
     return `${currency.toUpperCase()} ${Number(value).toFixed(2)}`;
   }
 }
 
-async function loadDashboard() {
+/** @param {boolean} [showLoading] */
+async function loadDashboard(showLoading = true) {
+  const id = ++loadId;
+  window.clearTimeout(syncPoll);
   showMessage("");
-  setLoading(true);
+  if (showLoading) setLoading(true);
   try {
-    const response = await fetch(`/api/dashboard?${params()}`);
+    const response = await fetch(`${apiBase}/dashboard?${appliedParams}`);
     if (!response.ok) {
       const body = /** @type {ApiErrorResponse} */ (await response.json());
-      throw new Error(body.detail || "データを取得できませんでした。");
+      throw new Error(typeof body.detail === "string" ? body.detail : "データを取得できませんでした。");
     }
-    currentData = /** @type {DashboardData} */ (await response.json());
-    render(currentData);
+    const data = /** @type {DashboardData} */ (await response.json());
+    if (id !== loadId) return;
+    currentData = data;
+    render(data);
+    const period = new URLSearchParams({
+      from: appliedParams.get("from") || "",
+      to: appliedParams.get("to") || "",
+    });
+    document.querySelectorAll(".provider-tabs a").forEach(link => {
+      if (link instanceof HTMLAnchorElement) link.href = `${link.dataset.path}?${period}`;
+    });
+    if (data.sync_running) syncPoll = window.setTimeout(() => loadDashboard(false), 1500);
   } catch (error) {
-    showMessage(error instanceof Error ? error.message : "予期しないエラーが発生しました。");
+    if (id === loadId) showMessage(error instanceof Error ? error.message : "予期しないエラーが発生しました。");
   } finally {
-    setLoading(false);
+    if (id === loadId) setLoading(false);
   }
 }
 
 /** @param {DashboardData} data */
 function render(data) {
   const usage = data.summary.usage;
-  requiredElement("#requests-total", HTMLElement).textContent = integer.format(usage.requests);
-  requiredElement("#input-total", HTMLElement).textContent = number.format(usage.input_tokens);
-  requiredElement("#output-total", HTMLElement).textContent = number.format(usage.output_tokens);
-  requiredElement("#cache-rate", HTMLElement).textContent = `${(usage.cache_rate * 100).toFixed(1)}%`;
+  const usageAvailable = !claude || Boolean(data.coverage?.usage?.complete_days) || data.usage_series.length > 0;
+  requiredElement("#requests-total", HTMLElement).textContent = usageAvailable ? integer.format(usage.requests) : "—";
+  requiredElement("#input-total", HTMLElement).textContent = usageAvailable ? number.format(usage.input_tokens) : "—";
+  requiredElement("#output-total", HTMLElement).textContent = usageAvailable ? number.format(usage.output_tokens) : "—";
+  requiredElement("#cache-rate", HTMLElement).textContent = usageAvailable ? `${(usage.cache_rate * 100).toFixed(1)}%` : "—";
   requiredElement("#cost-total", HTMLElement).textContent = data.summary.costs.length
-    ? data.summary.costs.map(row => formatCurrency(row.amount, row.currency)).join(" / ") : "—";
+    ? data.summary.costs.map(row => formatCurrency(row.amount, row.currency)).join(" / ")
+    : data.coverage?.cost?.complete_days ? formatCurrency(0, "usd") : "—";
 
   configureCurrencies(data);
   renderCostViews(data);
@@ -132,15 +166,23 @@ function render(data) {
   });
   bars("model-breakdown", data.model_breakdown, "tokens", value => number.format(value));
   table(data.recent_usage);
-  options("project_id", data.filters.projects);
+  options(claude ? "workspace_id" : "project_id", data.filters.projects);
+  if (claude) {
+    options("product", (data.filters.products || []).map(value => ({ value, label: productLabel(value) })));
+    renderCoverage(data);
+    bars("product-usage-breakdown", (data.product_usage || []).map(
+      row => ({ label: productLabel(row.product), tokens: row.tokens }),
+    ), "tokens", value => number.format(value));
+  }
   options("model", data.filters.models);
   options("api_key_id", data.filters.api_keys);
   syncStatus(data);
-  requiredElement("#usage-csv", HTMLAnchorElement).href = `/api/export/completions.csv?${params()}`;
-  requiredElement("#cost-csv", HTMLAnchorElement).href = `/api/export/costs.csv?${params()}`;
+  const usageExport = claude ? "usage" : "completions";
+  requiredElement("#usage-csv", HTMLAnchorElement).href = `${apiBase}/export/${usageExport}.csv?${appliedParams}`;
+  requiredElement("#cost-csv", HTMLAnchorElement).href = `${apiBase}/export/costs.csv?${appliedParams}`;
   requiredElement("#cost-filter-note", HTMLElement).hidden = !data.model_cost_unavailable;
   const costCardNote = requiredElement("#cost-card-note", HTMLElement);
-  costCardNote.textContent = data.model_cost_unavailable ? "Modelフィルター対象外" : "期間内の実績額";
+  if (!claude) costCardNote.textContent = data.model_cost_unavailable ? "Modelフィルター対象外" : "OpenAI 組織の Costs API";
   costCardNote.classList.toggle("filter-excluded", data.model_cost_unavailable);
 }
 
@@ -163,7 +205,7 @@ function renderCostViews(data) {
   const detail = requiredElement("#cost-chart-detail", HTMLElement);
   detail.textContent = projectCount > 8
     ? `${granularityLabels[data.series_granularity]}・上位8件＋その他`
-    : `${granularityLabels[data.series_granularity]}・${projectCount}プロジェクト`;
+    : `${granularityLabels[data.series_granularity]}・${projectCount}件`;
   const selectedTotal = data.summary.costs.find(row => row.currency === selectedCurrency);
   requiredElement("#cost-chart-total", HTMLElement).textContent = selectedTotal
     ? formatCurrency(selectedTotal.amount, selectedCurrency) : "—";
@@ -173,6 +215,18 @@ function renderCostViews(data) {
     selectedCurrency,
     selectedTotal?.amount || 0,
   );
+  if (claude) {
+    const total = selectedTotal?.amount || 0;
+    costShareBars(
+      (data.product_costs || []).filter(row => row.currency === selectedCurrency)
+        .map(row => ({ ...row, label: productLabel(row.product) })),
+      selectedCurrency, total, "product-cost-breakdown",
+    );
+    costShareBars(
+      (data.model_costs || []).filter(row => row.currency === selectedCurrency),
+      selectedCurrency, total, "model-cost-breakdown",
+    );
+  }
 }
 
 /**
@@ -199,7 +253,7 @@ function costChart(rows, currency, granularity) {
   }));
   const labels = timestamps.map(timestamp => dateLabel(timestamp, granularity));
   const fullLabels = timestamps.map(timestamp => fullDateLabel(timestamp, granularity));
-  const canvas = chartCanvas("cost-chart", `プロジェクト別コスト推移、${currency.toUpperCase()}、${granularityLabels[granularity]}`);
+  const canvas = chartCanvas("cost-chart", `${scopeName}別コスト推移、${currency.toUpperCase()}、${granularityLabels[granularity]}`);
   const chart = createBarChart(canvas, {
     type: "bar",
     data: { labels, datasets },
@@ -256,7 +310,7 @@ function projectRequestChart(rows, granularity) {
   const detail = requiredElement("#request-chart-detail", HTMLElement);
   detail.textContent = ranked.length > 8
     ? `${granularityLabels[granularity]}・上位8件＋その他`
-    : `${granularityLabels[granularity]}・${ranked.length}プロジェクト`;
+    : `${granularityLabels[granularity]}・${ranked.length}件`;
   /** @type {BarDataset[]} */
   const datasets = keys.map(key => ({
     label: key === "__other__" ? "その他" : names.get(key),
@@ -268,7 +322,7 @@ function projectRequestChart(rows, granularity) {
   }));
   const labels = timestamps.map(timestamp => dateLabel(timestamp, granularity));
   const fullLabels = timestamps.map(timestamp => fullDateLabel(timestamp, granularity));
-  const canvas = chartCanvas("request-chart", `プロジェクト別リクエスト推移、${granularityLabels[granularity]}`);
+  const canvas = chartCanvas("request-chart", `${scopeName}別リクエスト推移、${granularityLabels[granularity]}`);
   const chart = createBarChart(canvas, {
     type: "bar",
     data: { labels, datasets },
@@ -366,11 +420,15 @@ function inputTokenChart(rows, granularity) {
     { label: "Uncached input", key: "uncached_tokens", backgroundColor: "#35d49a", stack: "input", borderWidth: 0 },
     { label: "Cached input", key: "cached_tokens", backgroundColor: "#ffc765", stack: "input", borderWidth: 0 },
   ];
+  if (claude) {
+    datasetDefinitions[1].label = "Cache read";
+    datasetDefinitions.push({ label: "Cache write", key: "cache_write_tokens", backgroundColor: "#5da8ff", stack: "input", borderWidth: 0 });
+  }
   const datasets = datasetDefinitions.map(dataset => ({
     ...dataset,
     data: rows.map(row => Number(row[dataset.key] || 0)),
   }));
-  const canvas = chartCanvas("input-token-chart", "CachedとUncachedのInputトークン内訳");
+  const canvas = chartCanvas("input-token-chart", "入力トークンの内訳");
   const chart = createBarChart(canvas, {
     type: "bar",
     data: { labels, datasets },
@@ -533,7 +591,7 @@ function hueDistance(first, second) { const distance = Math.abs(first - second);
 
 /**
  * @param {string} id
- * @param {ModelBreakdownRow[]} rows
+ * @param {{label: string, tokens: number}[]} rows
  * @param {"tokens"} key
  * @param {(value: number) => string} formatter
  */
@@ -544,9 +602,9 @@ function bars(id, rows, key, formatter) {
   node.innerHTML = rows.map(row => `<div class="bar-row"><span class="bar-label" title="${escapeHtml(row.label)}">${escapeHtml(row.label)}</span><div class="bar-track"><div class="bar-fill" style="width:${Number(row[key]) / max * 100}%"></div></div><span class="bar-value">${formatter(row[key])}</span></div>`).join("");
 }
 
-/** @param {ProjectCostTotal[]} rows @param {string} currency @param {number} total */
-function costShareBars(rows, currency, total) {
-  const node = requiredElement("#project-breakdown", HTMLElement);
+/** @param {{label: string, amount: number}[]} rows @param {string} currency @param {number} total */
+function costShareBars(rows, currency, total, id = "project-breakdown") {
+  const node = requiredElement(`#${id}`, HTMLElement);
   if (!rows.length || !total) { node.innerHTML = '<div class="empty">データがありません</div>'; return; }
   node.innerHTML = rows.map(row => {
     const amount = row.amount;
@@ -556,12 +614,30 @@ function costShareBars(rows, currency, total) {
   }).join("");
 }
 
-/** @param {RecentUsageRow[]} rows */
-function table(rows) {
-  requiredElement("#usage-table", HTMLTableSectionElement).innerHTML = rows.length ? rows.map(row => `<tr><td>${dateLabel(row.bucket_start)}</td><td title="${escapeHtml(row.project_id)}">${escapeHtml(row.project_name || "—")}</td><td>${escapeHtml(row.model || "—")}</td><td title="${escapeHtml(row.api_key_id)}">${escapeHtml(row.api_key_name || "—")}</td><td>${row.batch < 0 ? "—" : row.batch ? "Yes" : "No"}</td><td>${integer.format(row.num_model_requests)}</td><td>${integer.format(row.input_tokens)}</td><td>${integer.format(row.output_tokens)}</td><td>${integer.format(row.input_cached_tokens)}</td></tr>`).join("") : '<tr><td colspan="9" class="empty">データがありません</td></tr>';
+/** @param {string} [product] */
+function productLabel(product) {
+  if (!product) return "未分類";
+  return Object.hasOwn(productNames, product) ? productNames[product] : product;
 }
 
-/** @param {"project_id" | "model" | "api_key_id"} name @param {Array<string | FilterOption>} values */
+/** @param {RecentUsageRow[]} rows */
+function table(rows) {
+  const body = requiredElement("#usage-table", HTMLTableSectionElement);
+  body.innerHTML = rows.length ? rows.map(row => {
+    const batch = row.batch == null || row.batch < 0 ? "—" : row.batch ? "Yes" : "No";
+    const category = claude ? escapeHtml(productLabel(row.product)) : batch;
+    const cacheWrite = claude ? `<td>${integer.format(row.input_cache_write_tokens || 0)}</td>` : "";
+    return `<tr><td>${dateLabel(row.bucket_start)}</td>
+      <td title="${escapeHtml(row.project_id)}">${escapeHtml(row.project_name || "—")}</td>
+      <td>${escapeHtml(row.model || "—")}</td>
+      <td title="${escapeHtml(row.api_key_id)}">${escapeHtml(row.api_key_name || "—")}</td>
+      <td>${category}</td><td>${integer.format(row.num_model_requests)}</td>
+      <td>${integer.format(row.input_tokens)}</td><td>${integer.format(row.output_tokens)}</td>
+      <td>${integer.format(row.input_cached_tokens)}</td>${cacheWrite}</tr>`;
+  }).join("") : `<tr><td colspan="${claude ? 10 : 9}" class="empty">データがありません</td></tr>`;
+}
+
+/** @param {"project_id" | "workspace_id" | "model" | "api_key_id" | "product"} name @param {Array<string | FilterOption>} values */
 function options(name, values) {
   const select = requiredElement(`[name="${name}"]`, HTMLSelectElement);
   const selected = select.value;
@@ -571,17 +647,50 @@ function options(name, values) {
 }
 
 /** @param {DashboardData} data */
+function renderCoverage(data) {
+  const warning = requiredElement("#claude-coverage", HTMLElement);
+  const start = Date.parse(appliedParams.get("from") || "");
+  const end = Date.parse(appliedParams.get("to") || "");
+  const days = (end - start) / 86_400_000 + 1;
+  const costDays = data.coverage?.cost?.complete_days || 0;
+  const usageDays = data.coverage?.usage?.complete_days || 0;
+  warning.hidden = costDays === days && usageDays === days;
+  warning.textContent = `選択期間に未反映または未取得の日があります。反映済みは料金 ${costDays}/${days} 日、利用量 ${usageDays}/${days} 日です。Claude は UTC で終了した日を取得します。`;
+}
+
+/** @param {DashboardData} data */
 function syncStatus(data) {
   const latest = data.sync_status.find(row => row.endpoint === "completions") || data.sync_status[0];
   const indicator = requiredElement("#sync-indicator", HTMLElement);
   indicator.textContent = data.sync_running ? "同期中" : latest?.status === "success" ? "同期済み" : latest?.status === "failed" ? "同期失敗" : "未同期";
-  requiredElement("#sync-detail", HTMLElement).textContent = latest?.finished_at ? `最終同期: ${new Date(latest.finished_at * 1000).toLocaleString("ja-JP")}` : "APIキー未設定時は同期されません。";
+  syncButton.disabled = !syncEnabled || data.sync_running;
+  const detail = requiredElement("#sync-detail", HTMLElement);
+  const messages = [];
+  if (!syncEnabled) messages.push(claude ? "ANTHROPIC_ADMIN_KEY 未設定" : "OPENAI_ADMIN_KEY 未設定");
+  if (latest?.finished_at) messages.push(`最終同期 ${new Date(latest.finished_at * 1000).toLocaleString("ja-JP")}`);
+  if (latest?.status === "failed" && !data.sync_running) detail.title = latest.error_message || "";
+  else detail.removeAttribute("title");
+  if (claude) {
+    const cost = data.coverage?.cost?.refreshed_at;
+    const usage = data.coverage?.usage?.refreshed_at;
+    if (cost) messages.push(`料金データ更新 ${new Date(cost * 1000).toLocaleString("ja-JP")}`);
+    if (usage) messages.push(`利用量データ更新 ${new Date(usage * 1000).toLocaleString("ja-JP")}`);
+  }
+  detail.textContent = messages.join(" ／ ");
 }
 
 /** @param {unknown} value */
-function escapeHtml(value) { const node = document.createElement("span"); node.textContent = String(value); return node.innerHTML; }
+function escapeHtml(value) {
+  const node = document.createElement("span");
+  node.textContent = String(value);
+  return node.innerHTML.replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
 
-form.addEventListener("submit", event => { event.preventDefault(); loadDashboard(); });
+form.addEventListener("submit", event => {
+  event.preventDefault();
+  appliedParams = params();
+  loadDashboard();
+});
 periodButtons.forEach(button => {
   button.addEventListener("click", () => {
     const period = recentPeriod(Number(button.getAttribute("data-months")));
@@ -595,11 +704,19 @@ periodButtons.forEach(button => {
   input.addEventListener("change", () => selectPeriodButton(null));
 });
 currencySelect.addEventListener("change", () => { selectedCurrency = currencySelect.value; if (currentData) renderCostViews(currentData); });
-requiredElement("#sync-button", HTMLButtonElement).addEventListener("click", async () => {
+syncButton.addEventListener("click", async () => {
   showMessage("");
-  const response = await fetch("/api/sync", { method: "POST" });
-  const body = /** @type {SyncResponse} */ (await response.json());
-  if (!response.ok) showMessage(body.detail || "同期を開始できませんでした。");
-  else { showMessage("同期を開始しました。"); setTimeout(loadDashboard, 1200); }
+  syncButton.disabled = true;
+  try {
+    const response = await fetch(`${apiBase}/sync`, { method: "POST" });
+    const body = /** @type {SyncResponse} */ (await response.json());
+    if (!response.ok) throw new Error(body.detail || "同期を開始できませんでした。");
+    showMessage("同期を受け付けました。");
+    window.clearTimeout(syncPoll);
+    syncPoll = window.setTimeout(() => loadDashboard(false), 500);
+  } catch (error) {
+    showMessage(error instanceof Error ? error.message : "同期を開始できませんでした。");
+    syncButton.disabled = !syncEnabled;
+  }
 });
 loadDashboard();

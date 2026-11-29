@@ -23,6 +23,7 @@ interface UsageSeriesRow {
   output_tokens: number;
   cached_tokens: number;
   uncached_tokens: number;
+  cache_write_tokens?: number;
 }
 
 interface ProjectRequestRow {
@@ -63,7 +64,9 @@ interface RecentUsageRow {
   model: string;
   api_key_id: string;
   api_key_name: string;
-  batch: number;
+  batch?: number;
+  product?: string;
+  input_cache_write_tokens?: number;
   service_tier: string;
   num_model_requests: number;
   input_tokens: number;
@@ -80,6 +83,7 @@ interface DashboardFilters {
   projects: FilterOption[];
   models: string[];
   api_keys: FilterOption[];
+  products?: string[];
 }
 
 interface SyncStatus {
@@ -89,6 +93,11 @@ interface SyncStatus {
   finished_at: number | null;
   record_count: number;
   error_message: string | null;
+}
+
+interface ClaudeCoverage {
+  refreshed_at: number;
+  complete_days: number;
 }
 
 interface DashboardData {
@@ -106,6 +115,10 @@ interface DashboardData {
   recent_usage: RecentUsageRow[];
   sync_status: SyncStatus[];
   model_cost_unavailable: boolean;
+  coverage?: Partial<Record<"usage" | "cost", ClaudeCoverage>>;
+  product_usage?: { product: string; tokens: number }[];
+  product_costs?: (CostSummary & { product: string })[];
+  model_costs?: (CostSummary & { label: string })[];
   filters: DashboardFilters;
   sync_running: boolean;
 }
@@ -138,7 +151,7 @@ interface BarChartSettings {
 }
 
 interface InputDatasetDefinition {
-  key: "uncached_tokens" | "cached_tokens";
+  key: "uncached_tokens" | "cached_tokens" | "cache_write_tokens";
   label: string;
   backgroundColor: string;
   stack: string;

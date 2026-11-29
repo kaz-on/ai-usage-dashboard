@@ -21,32 +21,40 @@
     </div>
   </header>
 
-  <main id="dashboard" aria-busy="true">
-    <form id="filters" class="panel filters">
+  <main id="dashboard" data-provider="{{ 'claude' if claude else 'openai' }}" aria-busy="true">
+    <nav class="provider-tabs" aria-label="API 提供元">
+      <a href="/?from={{ default_from }}&amp;to={{ default_to }}" data-path="/"{% if not claude %} aria-current="page"{% endif %}>OpenAI</a>
+      <a href="/claude?from={{ default_from }}&amp;to={{ default_to }}" data-path="/claude"{% if claude %} aria-current="page"{% endif %}>Claude</a>
+    </nav>
+    <form id="filters" class="panel filters{% if claude %} claude-filters{% endif %}">
       <div class="period-presets" role="group" aria-label="期間プリセット" aria-describedby="period-preset-note">
         <span class="period-label">最近の期間</span>
-        <button class="button secondary period-preset" type="button" data-months="1" aria-pressed="true">1か月</button>
+        <button class="button secondary period-preset" type="button" data-months="1" aria-pressed="{{ 'true' if default_period else 'false' }}">1か月</button>
         <button class="button secondary period-preset" type="button" data-months="3" aria-pressed="false">3か月</button>
         <button class="button secondary period-preset" type="button" data-months="6" aria-pressed="false">6か月</button>
         <button class="button secondary period-preset" type="button" data-months="12" aria-pressed="false">1年</button>
         <span id="period-preset-note" class="period-note">今日（UTC）までの期間を設定。「更新」で適用</span>
       </div>
-      <label>開始日<input type="date" name="from" value="{{ default_from }}"></label>
-      <label>終了日<input type="date" name="to" value="{{ default_to }}"></label>
-      <label>Project<select name="project_id"><option value="">すべて</option></select></label>
+      <label>開始日<input type="date" name="from" value="{{ default_from }}" required></label>
+      <label>終了日<input type="date" name="to" value="{{ default_to }}" required></label>
+      <label>{{ 'Workspace' if claude else 'Project' }}<select name="{{ 'workspace_id' if claude else 'project_id' }}"><option value="">すべて</option></select></label>
+      {% if claude %}<label>製品<select name="product"><option value="">すべて</option></select></label>{% endif %}
       <label>Model<select name="model"><option value="">すべて</option></select></label>
       <label>API Key<select name="api_key_id"><option value="">すべて</option></select></label>
       <button id="filter-submit" class="button" type="submit">更新</button>
     </form>
 
-    <p id="message" class="message" hidden></p>
+    <p id="message" class="message" role="status" hidden></p>
+    {% if claude %}
+    <p id="claude-coverage" class="message" role="status" hidden></p>
+    {% endif %}
 
     <section class="cards dashboard-data" aria-label="サマリー">
-      <article class="metric"><span>Cost</span><strong id="cost-total">—</strong><small id="cost-card-note">期間内の実績額</small></article>
-      <article class="metric"><span>Requests</span><strong id="requests-total">—</strong><small>モデルリクエスト</small></article>
-      <article class="metric"><span>Input tokens</span><strong id="input-total">—</strong><small>キャッシュ等を含む</small></article>
+      <article class="metric"><span>Cost</span><strong id="cost-total">—</strong><small id="cost-card-note">{{ 'Claude Analytics Cost' if claude else 'OpenAI 組織の Costs API' }}</small></article>
+      <article class="metric"><span>Requests</span><strong id="requests-total">—</strong><small>{{ 'Claude Analytics Usage' if claude else 'Completions Usage' }}</small></article>
+      <article class="metric"><span>Input tokens</span><strong id="input-total">—</strong><small>{{ '読み取り・書き込みを含む' if claude else 'キャッシュ等を含む' }}</small></article>
       <article class="metric"><span>Output tokens</span><strong id="output-total">—</strong><small>全モダリティ</small></article>
-      <article class="metric"><span>Cache rate</span><strong id="cache-rate">—</strong><small>cached / input</small></article>
+      <article class="metric"><span>Cache rate</span><strong id="cache-rate">—</strong><small>{{ 'キャッシュ読み取り / 入力合計' if claude else 'cached / input' }}</small></article>
     </section>
 
     <section class="chart-grid dashboard-data">
@@ -54,7 +62,7 @@
         <div class="section-heading">
           <div>
             <p class="eyebrow">SPEND</p>
-            <h2>プロジェクト別コスト推移</h2>
+            <h2>{{ 'Workspace' if claude else 'プロジェクト' }}別コスト推移</h2>
             <p id="cost-chart-detail" class="section-note">上位8件＋その他</p>
           </div>
           <div class="cost-controls">
@@ -66,11 +74,11 @@
         <div id="cost-chart" class="chart" aria-live="polite"></div>
       </article>
       <article class="panel chart-panel">
-        <div class="section-heading"><div><p class="eyebrow">TRAFFIC</p><h2>プロジェクト別リクエスト推移</h2><p id="request-chart-detail" class="section-note">上位8件＋その他</p></div></div>
+        <div class="section-heading"><div><p class="eyebrow">TRAFFIC</p><h2>{{ 'Workspace' if claude else 'プロジェクト' }}別リクエスト推移</h2><p id="request-chart-detail" class="section-note">上位8件＋その他</p></div></div>
         <div id="request-chart" class="chart"></div>
       </article>
       <article class="panel chart-panel">
-        <div class="section-heading"><div><p class="eyebrow">TOKENS</p><h2>Inputトークン内訳</h2><p class="section-note">Cached + Uncached</p></div></div>
+        <div class="section-heading"><div><p class="eyebrow">TOKENS</p><h2>Inputトークン内訳</h2><p class="section-note">{{ '未キャッシュ・キャッシュ読み取り・書き込み' if claude else 'Cached + Uncached' }}</p></div></div>
         <div id="input-token-chart" class="chart"></div>
       </article>
       <article class="panel chart-panel">
@@ -85,14 +93,31 @@
         <div id="model-breakdown" class="bars"></div>
       </article>
       <article class="panel">
-        <div class="section-heading"><div><p class="eyebrow">SPEND</p><h2>プロジェクト別コスト割合</h2><p class="section-note">期間合計に占める割合・上位12件</p></div></div>
+        <div class="section-heading"><div><p class="eyebrow">SPEND</p><h2>{{ 'Workspace' if claude else 'プロジェクト' }}別コスト割合</h2><p class="section-note">期間合計に占める割合・上位12件</p></div></div>
         <div id="project-breakdown" class="bars"></div>
       </article>
     </section>
 
+    {% if claude %}
+    <section class="breakdown-grid dashboard-data" aria-label="Claude の製品・モデル別内訳">
+      <article class="panel">
+        <div class="section-heading"><h2>製品別コスト割合</h2></div>
+        <div id="product-cost-breakdown" class="bars"></div>
+      </article>
+      <article class="panel">
+        <div class="section-heading"><h2>製品別トークン</h2></div>
+        <div id="product-usage-breakdown" class="bars"></div>
+      </article>
+      <article class="panel">
+        <div class="section-heading"><div><h2>モデル別コスト割合</h2><p class="section-note">期間合計に占める割合・上位12件</p></div></div>
+        <div id="model-cost-breakdown" class="bars"></div>
+      </article>
+    </section>
+    {% endif %}
+
     <section class="panel table-panel dashboard-data">
       <div class="section-heading">
-        <div><p class="eyebrow">DETAILS</p><h2>Completions集計</h2></div>
+        <div><p class="eyebrow">DETAILS</p><h2>{{ 'Claude 利用量' if claude else 'Completions集計' }}</h2></div>
         <div class="export-actions">
           <a id="usage-csv" class="button secondary" href="#">Usage CSV</a>
           <a id="cost-csv" class="button secondary" href="#">Costs CSV</a>
@@ -100,14 +125,18 @@
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>日付</th><th>Project</th><th>Model</th><th>API Key</th><th>Batch</th><th>Requests</th><th>Input</th><th>Output</th><th>Cached</th></tr></thead>
+          <thead><tr><th>日付</th><th>{{ 'Workspace' if claude else 'Project' }}</th><th>Model</th><th>API Key</th><th>{{ '製品' if claude else 'Batch' }}</th><th>Requests</th><th>Input</th><th>Output</th><th>{{ 'Cache read' if claude else 'Cached' }}</th>{% if claude %}<th>Cache write</th>{% endif %}</tr></thead>
           <tbody id="usage-table"></tbody>
         </table>
       </div>
     </section>
 
     <footer>
-      <p>金額はCosts APIの実績値です。モデル別コストはAPIから取得できないため表示しません。</p>
+      {% if claude %}
+      <p>料金は割引後・クレジット適用前の利用額（USD）です。Priority Tier の契約料は別途請求されます。</p>
+      {% else %}
+      <p>料金は組織の Costs API、リクエスト数とトークンは Completions Usage の集計です。API 組織に計上された Codex の利用を含みます。</p>
+      {% endif %}
       <p id="sync-detail"></p>
     </footer>
   </main>

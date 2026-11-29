@@ -21,8 +21,15 @@ h1 { font-size: 24px; letter-spacing: -.03em; }
 h2 { font-size: 17px; }
 .eyebrow { color: var(--green); font-size: 10px; font-weight: 800; letter-spacing: .16em; }
 main { max-width: 1440px; padding: 24px; margin: auto; }
+.provider-tabs { display: flex; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.provider-tabs a { padding: 8px 16px; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; font-weight: 700; }
+.provider-tabs a:hover { color: var(--text); }
+.provider-tabs a[aria-current="page"] { color: var(--green); border-color: var(--green); }
+.provider-tabs a:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .panel, .metric { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .filters { padding: 14px; display: grid; grid-template-columns: repeat(5, minmax(140px, 1fr)) auto; gap: 10px; align-items: end; }
+.claude-filters { grid-template-columns: repeat(6, minmax(0, 1fr)) auto; }
+.claude-filters > label { min-width: 0; }
 label { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
 input, select { width: 100%; margin-top: 6px; padding: 9px 10px; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; }
 .button { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 0 14px; color: #06120e; background: var(--green); border: 0; border-radius: 7px; font-weight: 800; text-decoration: none; cursor: pointer; }
@@ -76,7 +83,7 @@ th:nth-child(-n+5), td:nth-child(-n+5) { text-align: left; }
 footer { display: flex; justify-content: space-between; gap: 24px; padding: 18px 2px; color: var(--muted); font-size: 12px; }
 
 @media (max-width: 900px) {
-  .filters { grid-template-columns: repeat(2, 1fr); }
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cards { grid-template-columns: repeat(2, 1fr); }
   .chart-grid, .breakdown-grid { grid-template-columns: 1fr; }
   .chart-panel.wide { grid-column: auto; }
