@@ -182,7 +182,7 @@ MOCK_MODE=true DATABASE_PATH=./data/dashboard.db \
 テストと静的チェック：
 
 ```bash
-.venv/bin/pytest -q
+.venv/bin/python -m pytest -q
 .venv/bin/ruff check .
 npm run typecheck:python -- --pythonpath .venv/bin/python
 npm run typecheck
