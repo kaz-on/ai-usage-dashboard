@@ -1,6 +1,6 @@
 # AI Usage Dashboard
 
-OpenAI APIの組織別利用量・コストを可視化する、LAN内向けの非公式の軽量ダッシュボードです。Costs APIとCompletions Usage APIを使用し、単一のFastAPIコンテナに画面、定期同期、SQLiteをまとめています。
+OpenAI と Claude の API 組織の利用量・コストを可視化する、LAN内向けの非公式の軽量ダッシュボードです。OpenAI と Claude のタブで切り替え、選択した期間を引き継げます。単一の FastAPI コンテナに画面、定期同期、SQLite をまとめています。
 
 このアプリケーションは OpenAI Codex を利用して作成されています。
 
@@ -24,7 +24,7 @@ OpenAI APIの組織別利用量・コストを可視化する、LAN内向けの�
 - SQLiteによる永続化
 - APIキー不要のデモモード
 
-Costs APIはモデル単位のコストを返さないため、モデル別コストの推計表示は行いません。仕様はOpenAIの公式ドキュメントに合わせています。
+OpenAI タブの料金は組織の Costs API、利用量は Completions Usage API を使用します。API 組織に計上された Codex 利用も Completions の集計に含まれます。Claude タブは Analytics API の全製品を表示し、Workspace、製品、モデル、API キーで料金と利用量を絞り込めます。
 
 初期表示は「1か月」が選択されています。期間プリセットを押すと、終了日を今日（UTC）、開始日を指定月数前の同日に設定します。同日がない月は月末になります。日付は手動で調整でき、「更新」を押すと適用されます。
 
@@ -101,6 +101,21 @@ docker compose up -d --build
 
 初回は`INITIAL_HISTORY_DAYS`の日数を取得します。データ取得後は、`SYNC_INTERVAL_MINUTES`ごとに直近`SYNC_LOOKBACK_DAYS`日を再取得します。
 
+## 実際の Claude データを使用
+
+Claude Console の組織で [Admin API キー](https://platform.claude.com/docs/en/manage-claude/admin-api)を発行し、`.env` に設定します。OpenAI と Claude はキーが設定された提供元ごとに同期できます。
+
+```dotenv
+ANTHROPIC_ADMIN_KEY=sk-ant-admin-...
+MOCK_MODE=false
+```
+
+Docker の場合は `docker compose up -d --build` で反映し、Claude タブ（`/claude`）を開きます。デモから実データに切り替えるときは、実データ用の空の SQLite を使用してください。
+
+Claude は [Usage and Cost Analytics API（ベータ）](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api) で、組織に計上された Claude Code を含む全製品を取得します。料金は割引後・クレジット適用前の USD です。Priority Tier の契約料は別途請求されます。Claude.ai のサブスクリプション枠での利用は、そのプラン側で確認してください。
+
+同期は UTC の当日分を含みます。当日など反映途中の日は、Anthropic 側で取得できた分を集計に含めます。初回は `INITIAL_HISTORY_DAYS` 日を取得し、API が提供する履歴（2026年1月1日以降かつ直近365日）に収めます。定期同期では直近の日を取得し、日次で月末精算による修正も取り込みます。Anthropic 側の反映には通常4時間、最大24時間かかります。画面には料金と利用量のデータ更新時刻が表示されます。選択期間内に未反映または未取得の過去日がある場合は、反映済みの日数も表示されます。
+
 ## LAN内の特定IPで待ち受ける
 
 サーバーのLAN側IPが`192.168.10.20`の場合、`.env`を変更します。
@@ -119,6 +134,7 @@ LAN内の別の端末からは`http://192.168.10.20:8080`を開きます。
 | 環境変数 | デフォルト | 説明 |
 | --- | --- | --- |
 | `OPENAI_ADMIN_KEY` | 空 | Usage API Scope と Organization Administration の Read 権限を持つ Organization Admin API Key |
+| `ANTHROPIC_ADMIN_KEY` | 空 | Claude Console の組織 Admin API キー |
 | `DASHBOARD_SUBTITLE` | 空 | 画面タイトルの横に表示する集計対象名（例: Organization名） |
 | `MOCK_MODE` | `false` | デモデータを生成する |
 | `DASHBOARD_BIND_ADDRESS` | `127.0.0.1` | Dockerが公開するホスト側IP、または`run.sh`の待ち受けIP。LAN利用時はホストのLAN側IPを指定 |
@@ -147,7 +163,7 @@ docker compose cp dashboard:/data/backup.db ./dashboard-backup.db
 ## 集計上の制約
 
 - 日付の絞り込みと日次集計はUTC基準です。`TZ`はスケジューラーのタイムゾーン設定です。
-- Modelフィルターは利用量に適用され、Costsの集計には適用されません。
+- OpenAI の Model フィルターは Completions Usage に適用されます。Claude の Model フィルターは Usage と Cost の両方に適用されます。
 - 単一プロセスでの運用を想定しています。Uvicornの複数workerによる運用は想定していません。
 
 ## ローカル開発
@@ -173,7 +189,7 @@ npm run typecheck
 node --check app/static/dashboard.js
 ```
 
-テストではモックHTTPレスポンスと決定的なデモデータを使用し、OpenAI APIへ通信しません。
+テストではモックHTTPレスポンスと決定的なデモデータを使用し、OpenAI・Anthropic の実 API への通信は行いません。
 
 Pyrightは`npm ci`でインストールされます。`pyproject.toml`の`[tool.pyright]`で
 チェック対象を`app`と`tests`、対象のPythonバージョンを3.12に設定しています。

@@ -27,6 +27,7 @@ class Settings:
     sync_lookback_days: int
     timezone: str
     mock_mode: bool
+    anthropic_admin_key: str | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -42,11 +43,12 @@ class Settings:
             sync_lookback_days=_positive_int("SYNC_LOOKBACK_DAYS", 3),
             timezone=os.getenv("TZ", "Asia/Tokyo"),
             mock_mode=mock_mode,
+            anthropic_admin_key=os.getenv("ANTHROPIC_ADMIN_KEY") or None,
         )
 
     @property
     def sync_enabled(self) -> bool:
-        return self.mock_mode or bool(self.openai_admin_key)
+        return self.mock_mode or bool(self.openai_admin_key or self.anthropic_admin_key)
 
 
 @lru_cache

@@ -10,6 +10,7 @@ services:
       - "${DASHBOARD_BIND_ADDRESS:-127.0.0.1}:${DASHBOARD_PORT:-8080}:8080"
     environment:
       OPENAI_ADMIN_KEY: "${OPENAI_ADMIN_KEY:-}"
+      ANTHROPIC_ADMIN_KEY: "${ANTHROPIC_ADMIN_KEY:-}"
       DASHBOARD_SUBTITLE: "${DASHBOARD_SUBTITLE:-}"
       MOCK_MODE: "${MOCK_MODE:-false}"
       DATABASE_PATH: /data/dashboard.db

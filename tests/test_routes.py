@@ -1,4 +1,7 @@
+import csv
+from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from unittest.mock import patch
 
 import httpx
@@ -87,3 +90,96 @@ async def test_csv_export(tmp_path):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/csv")
     assert response.text.startswith("bucket_start,bucket_end,project_id")
+
+
+async def test_claude_tab_keeps_dates_and_has_independent_sync(tmp_path):
+    async with client_for(tmp_path) as client:
+        response = await client.get("/claude?from=2026-10-01&to=2026-10-31")
+        assert response.status_code == 200
+        assert 'data-provider="claude"' in response.text
+        assert 'data-path="/claude" aria-current="page"' in response.text
+        assert 'href="/?from=2026-10-01&amp;to=2026-10-31"' in response.text
+        assert 'name="product"' in response.text
+        assert 'name="workspace_id"' in response.text
+        response = await client.post("/api/claude/sync")
+        assert response.status_code == 409
+        assert "ANTHROPIC_ADMIN_KEY" in response.json()["detail"]
+
+
+async def test_claude_all_products_and_filters_apply_to_usage_costs_and_csv(tmp_path):
+    app = create_app(replace(settings(tmp_path), mock_mode=True))
+    async with app.router.lifespan_context(app):
+        await app.state.claude_sync_task
+        await app.state.sync_task
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            # Use a finished UTC day so the test is independent of host timezone.
+            with app.state.database.connect() as connection:
+                day = connection.execute(
+                    """SELECT MAX(bucket_start) FROM claude_coverage
+                       WHERE endpoint = 'usage' AND refreshed_at >= bucket_start + 86400"""
+                ).fetchone()[0]
+                # Sandbox charges and other mixed usage can lack a product.
+                connection.execute(
+                    """UPDATE claude_costs SET product = '' WHERE
+                       bucket_start = ? AND product = 'message_batches_api'""",
+                    (day,),
+                )
+            date = datetime.fromtimestamp(day, UTC).date().isoformat()
+            period = {"from": date, "to": date}
+            openai = (await client.get("/api/dashboard", params=period)).json()
+            assert "claude" not in {row["endpoint"] for row in openai["sync_status"]}
+            assert "products" not in openai["filters"]
+
+            all_products = (await client.get("/api/claude/dashboard", params=period)).json()
+            assert set(all_products["filters"]["products"]) == {
+                "claude_code",
+                "messages_api",
+                "message_batches_api",
+            }
+            assert "" in {row["product"] for row in all_products["product_costs"]}
+            assert all_products["coverage"]["cost"]["complete_days"] == 1
+            assert all_products["coverage"]["usage"]["complete_days"] == 1
+            total = all_products["summary"]["costs"][0]["amount"]
+            assert total == pytest.approx(
+                sum(row["amount"] for row in all_products["product_costs"])
+            )
+            assert all_products["summary"]["usage"]["requests"] > 0
+
+            filters = {
+                **period,
+                "product": "claude_code",
+                "workspace_id": "wrkspc_demo_code",
+                "model": "claude-opus",
+            }
+            selected = (await client.get("/api/claude/dashboard", params=filters)).json()
+            assert not selected["model_cost_unavailable"]
+            assert 0 < selected["summary"]["costs"][0]["amount"] < total
+            assert (
+                0
+                < selected["summary"]["usage"]["requests"]
+                < (all_products["summary"]["usage"]["requests"])
+            )
+            assert {row["product"] for row in selected["recent_usage"]} == {"claude_code"}
+            assert selected["recent_usage"][0]["project_name"] == "Claude Code"
+            assert selected["usage_series"][0]["cache_write_tokens"] > 0
+
+            costs_csv = await client.get("/api/claude/export/costs.csv", params=filters)
+            assert costs_csv.status_code == 200
+            cost_rows = list(csv.DictReader(costs_csv.text.splitlines()))
+            assert len(cost_rows) == 1
+            assert cost_rows[0]["workspace_id"] == "wrkspc_demo_code"
+            assert cost_rows[0]["product"] == "claude_code"
+            assert Decimal(cost_rows[0]["amount"]) % Decimal("0.01") == Decimal("0.0023")
+
+            usage_csv = await client.get("/api/claude/export/usage.csv", params=filters)
+            assert usage_csv.status_code == 200
+            usage_rows = list(csv.DictReader(usage_csv.text.splitlines()))
+            assert len(usage_rows) == 1
+            assert int(usage_rows[0]["input_cache_write_tokens"]) > 0
+
+            future = {"from": "2099-01-01", "to": "2099-01-01"}
+            missing = (await client.get("/api/claude/dashboard", params=future)).json()
+            assert missing["coverage"] == {}
+            assert missing["summary"]["costs"] == []

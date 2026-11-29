@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
+from app.claude_client import DAY
+from app.claude_sync import CLAUDE_USD_SCALE
 from app.database import Database
 
 
@@ -13,14 +16,24 @@ class DashboardFilters:
     project_id: str = ""
     model: str = ""
     api_key_id: str = ""
+    product: str = ""
 
 
-def get_dashboard_data(database: Database, filters: DashboardFilters) -> dict[str, Any]:
+def get_dashboard_data(
+    database: Database, filters: DashboardFilters, *, claude: bool = False
+) -> dict[str, Any]:
+    usage_table, costs_table, workspaces, keys = _tables(claude)
+    amount = f"SUM(amount) / {CLAUDE_USD_SCALE}.0" if claude else "SUM(amount)"
+    joined_amount = amount.replace("amount", "c.amount")
+    cache_writes = ", SUM(input_cache_write_tokens) AS cache_write_tokens" if claude else ""
+    usage_details = "u.product, u.input_cache_write_tokens" if claude else "u.batch"
+    endpoint_condition = "endpoint = 'claude'" if claude else "endpoint != 'claude'"
+
     granularity, bucket_expression = _series_bucket(filters)
     usage_where, usage_params = _where(filters, include_model=True)
-    cost_where, cost_params = _where(filters, include_model=False)
+    cost_where, cost_params = _where(filters, include_model=claude)
     usage_join_where, usage_join_params = _where(filters, include_model=True, alias="u")
-    cost_join_where, cost_join_params = _where(filters, include_model=False, alias="c")
+    cost_join_where, cost_join_params = _where(filters, include_model=claude, alias="c")
     with database.connect() as connection:
         usage = dict(
             connection.execute(
@@ -30,14 +43,14 @@ def get_dashboard_data(database: Database, filters: DashboardFilters) -> dict[st
                     COALESCE(SUM(output_tokens), 0) AS output_tokens,
                     COALESCE(SUM(input_cached_tokens), 0) AS cached_tokens,
                     COALESCE(SUM(input_uncached_tokens), 0) AS uncached_tokens
-                FROM completion_usage WHERE {usage_where}""",  # noqa: S608
+                FROM {usage_table} WHERE {usage_where}""",  # noqa: S608
                 usage_params,
             ).fetchone()
         )
         costs = _rows(
             connection.execute(
-                f"""SELECT currency, SUM(amount) AS amount
-                FROM costs WHERE {cost_where}
+                f"""SELECT currency, {amount} AS amount
+                FROM {costs_table} WHERE {cost_where}
                 GROUP BY currency ORDER BY currency""",  # noqa: S608
                 cost_params,
             ).fetchall()
@@ -49,8 +62,8 @@ def get_dashboard_data(database: Database, filters: DashboardFilters) -> dict[st
                     SUM(input_tokens) AS input_tokens,
                     SUM(output_tokens) AS output_tokens,
                     SUM(input_cached_tokens) AS cached_tokens,
-                    SUM(input_uncached_tokens) AS uncached_tokens
-                FROM completion_usage WHERE {usage_where}
+                    SUM(input_uncached_tokens) AS uncached_tokens{cache_writes}
+                FROM {usage_table} WHERE {usage_where}
                 GROUP BY 1 ORDER BY 1""",  # noqa: S608
                 usage_params,
             ).fetchall()
@@ -63,7 +76,7 @@ def get_dashboard_data(database: Database, filters: DashboardFilters) -> dict[st
                     COALESCE(NULLIF(p.name, ''), NULLIF(u.project_id, ''), '未分類')
                         AS project_name,
                     SUM(u.num_model_requests) AS requests
-                FROM completion_usage u LEFT JOIN projects p ON p.id = u.project_id
+                FROM {usage_table} u LEFT JOIN {workspaces} p ON p.id = u.project_id
                 WHERE {usage_join_where}
                 GROUP BY 1, u.project_id, p.name
                 ORDER BY 1, u.project_id""",  # noqa: S608
@@ -73,8 +86,8 @@ def get_dashboard_data(database: Database, filters: DashboardFilters) -> dict[st
         cost_series = _rows(
             connection.execute(
                 f"""SELECT {bucket_expression} AS bucket_start, currency,
-                    SUM(amount) AS amount
-                FROM costs WHERE {cost_where}
+                    {amount} AS amount
+                FROM {costs_table} WHERE {cost_where}
                 GROUP BY 1, currency ORDER BY 1, currency""",  # noqa: S608
                 cost_params,
             ).fetchall()
@@ -87,8 +100,8 @@ def get_dashboard_data(database: Database, filters: DashboardFilters) -> dict[st
                     COALESCE(NULLIF(p.name, ''), NULLIF(c.project_id, ''), '未分類')
                         AS project_name,
                     c.currency,
-                    SUM(c.amount) AS amount
-                FROM costs c LEFT JOIN projects p ON p.id = c.project_id
+                    {joined_amount} AS amount
+                FROM {costs_table} c LEFT JOIN {workspaces} p ON p.id = c.project_id
                 WHERE {cost_join_where}
                 GROUP BY 1, c.project_id, p.name, c.currency
                 ORDER BY 1, c.currency, c.project_id""",  # noqa: S608
@@ -100,7 +113,7 @@ def get_dashboard_data(database: Database, filters: DashboardFilters) -> dict[st
                 f"""SELECT COALESCE(NULLIF(model, ''), '未分類') AS label,
                     SUM(num_model_requests) AS requests,
                     SUM(input_tokens + output_tokens) AS tokens
-                FROM completion_usage WHERE {usage_where}
+                FROM {usage_table} WHERE {usage_where}
                 GROUP BY model ORDER BY tokens DESC LIMIT 12""",  # noqa: S608
                 usage_params,
             ).fetchall()
@@ -110,8 +123,8 @@ def get_dashboard_data(database: Database, filters: DashboardFilters) -> dict[st
                 f"""SELECT
                     COALESCE(NULLIF(p.name, ''), NULLIF(c.project_id, ''), '未分類') AS label,
                     c.project_id, c.currency,
-                    SUM(c.amount) AS amount
-                FROM costs c LEFT JOIN projects p ON p.id = c.project_id
+                    {joined_amount} AS amount
+                FROM {costs_table} c LEFT JOIN {workspaces} p ON p.id = c.project_id
                 WHERE {cost_join_where}
                 GROUP BY c.project_id, p.name, c.currency
                 ORDER BY SUM(c.amount) DESC""",  # noqa: S608
@@ -124,11 +137,11 @@ def get_dashboard_data(database: Database, filters: DashboardFilters) -> dict[st
                     COALESCE(NULLIF(p.name, ''), NULLIF(u.project_id, ''), '未分類') project_name,
                     u.model, u.api_key_id,
                     COALESCE(NULLIF(k.name, ''), NULLIF(u.api_key_id, ''), '未分類') api_key_name,
-                    u.batch, u.service_tier, u.num_model_requests,
+                    {usage_details}, u.service_tier, u.num_model_requests,
                     u.input_tokens, u.output_tokens, u.input_cached_tokens
-                FROM completion_usage u
-                LEFT JOIN projects p ON p.id = u.project_id
-                LEFT JOIN project_api_keys k ON k.id = u.api_key_id
+                FROM {usage_table} u
+                LEFT JOIN {workspaces} p ON p.id = u.project_id
+                LEFT JOIN {keys} k ON k.id = u.api_key_id
                 WHERE {usage_join_where}
                 ORDER BY u.bucket_start DESC, u.num_model_requests DESC LIMIT 100""",  # noqa: S608
                 usage_join_params,
@@ -136,12 +149,56 @@ def get_dashboard_data(database: Database, filters: DashboardFilters) -> dict[st
         )
         sync_status = _rows(
             connection.execute(
-                """SELECT endpoint, status, started_at, finished_at, record_count, error_message
+                f"""SELECT endpoint, status, started_at, finished_at, record_count, error_message
                 FROM sync_runs WHERE id IN (
-                    SELECT MAX(id) FROM sync_runs GROUP BY endpoint
+                    SELECT MAX(id) FROM sync_runs WHERE {endpoint_condition} GROUP BY endpoint
                 ) ORDER BY endpoint"""
             ).fetchall()
         )
+        claude_data = {}
+        if claude:
+            coverage = {
+                row["endpoint"]: dict(row)
+                for row in connection.execute(
+                    """SELECT endpoint, MAX(refreshed_at) AS refreshed_at,
+                              SUM(refreshed_at >= bucket_start + ?) AS complete_days,
+                              COUNT(*) AS fetched_days
+                       FROM claude_coverage WHERE bucket_start >= ? AND bucket_start < ?
+                       GROUP BY endpoint""",
+                    (DAY, filters.start_time, filters.end_time),
+                )
+            }
+            product_usage = _rows(
+                connection.execute(
+                    f"""SELECT product, SUM(input_tokens + output_tokens) AS tokens
+                   FROM {usage_table} WHERE {usage_where}
+                   GROUP BY product ORDER BY tokens DESC""",  # noqa: S608
+                    usage_params,
+                ).fetchall()
+            )
+            product_costs = _rows(
+                connection.execute(
+                    f"""SELECT product, currency, {amount} AS amount
+                   FROM {costs_table} WHERE {cost_where}
+                   GROUP BY product, currency ORDER BY amount DESC""",  # noqa: S608
+                    cost_params,
+                ).fetchall()
+            )
+            model_costs = _rows(
+                connection.execute(
+                    f"""SELECT COALESCE(NULLIF(model, ''), '未分類') AS label,
+                              currency, {amount} AS amount
+                   FROM {costs_table} WHERE {cost_where}
+                   GROUP BY model, currency ORDER BY amount DESC LIMIT 12""",  # noqa: S608
+                    cost_params,
+                ).fetchall()
+            )
+            claude_data = {
+                "coverage": coverage,
+                "product_usage": product_usage,
+                "product_costs": product_costs,
+                "model_costs": model_costs,
+            }
 
     requests = usage["requests"]
     usage["cache_rate"] = (
@@ -161,25 +218,33 @@ def get_dashboard_data(database: Database, filters: DashboardFilters) -> dict[st
         "project_costs": projects,
         "recent_usage": recent_usage,
         "sync_status": sync_status,
-        "model_cost_unavailable": bool(filters.model),
+        "model_cost_unavailable": bool(filters.model) and not claude,
+        **claude_data,
     }
 
 
-def get_filter_options(database: Database) -> dict[str, list[Any]]:
+def _tables(claude: bool) -> tuple[str, str, str, str]:
+    if claude:
+        return "claude_usage", "claude_costs", "claude_workspaces", "claude_api_keys"
+    return "completion_usage", "costs", "projects", "project_api_keys"
+
+
+def get_filter_options(database: Database, *, claude: bool = False) -> dict[str, list[Any]]:
+    usage_table, costs_table, workspaces, keys = _tables(claude)
     with database.connect() as connection:
         projects = connection.execute(
-            """WITH ids(id) AS (
-                SELECT project_id FROM completion_usage WHERE project_id != ''
-                UNION SELECT project_id FROM costs WHERE project_id != ''
+            f"""WITH ids(id) AS (
+                SELECT project_id FROM {usage_table} WHERE project_id != ''
+                UNION SELECT project_id FROM {costs_table} WHERE project_id != ''
             )
             SELECT ids.id AS value, COALESCE(NULLIF(p.name, ''), ids.id) AS label
-            FROM ids LEFT JOIN projects p ON p.id = ids.id
+            FROM ids LEFT JOIN {workspaces} p ON p.id = ids.id
             ORDER BY label, value"""
         ).fetchall()
         api_keys = connection.execute(
-            """WITH ids(id) AS (
-                SELECT api_key_id FROM completion_usage WHERE api_key_id != ''
-                UNION SELECT api_key_id FROM costs WHERE api_key_id != ''
+            f"""WITH ids(id) AS (
+                SELECT api_key_id FROM {usage_table} WHERE api_key_id != ''
+                UNION SELECT api_key_id FROM {costs_table} WHERE api_key_id != ''
             )
             SELECT ids.id AS value,
                 CASE
@@ -188,18 +253,32 @@ def get_filter_options(database: Database) -> dict[str, list[Any]]:
                     ELSE k.name
                 END AS label
             FROM ids
-            LEFT JOIN project_api_keys k ON k.id = ids.id
-            LEFT JOIN projects p ON p.id = k.project_id
+            LEFT JOIN {keys} k ON k.id = ids.id
+            LEFT JOIN {workspaces} p ON p.id = k.project_id
             ORDER BY label, value"""
         ).fetchall()
+        models_query = f"SELECT model FROM {usage_table} WHERE model != ''"
+        if claude:
+            models_query += f" UNION SELECT model FROM {costs_table} WHERE model != ''"
         models = connection.execute(
-            "SELECT DISTINCT model FROM completion_usage WHERE model != '' ORDER BY model"
+            f"SELECT DISTINCT model FROM ({models_query}) ORDER BY model"  # noqa: S608
         ).fetchall()
-    return {
+        products = (
+            connection.execute(
+                """SELECT product FROM claude_usage WHERE product != ''
+               UNION SELECT product FROM claude_costs WHERE product != '' ORDER BY product"""
+            ).fetchall()
+            if claude
+            else []
+        )
+    options = {
         "projects": _rows(projects),
         "api_keys": _rows(api_keys),
         "models": [row[0] for row in models],
     }
+    if claude:
+        options["products"] = [row[0] for row in products]
+    return options
 
 
 def csv_rows(
@@ -270,6 +349,44 @@ def csv_rows(
     return columns, _rows(rows)
 
 
+def claude_csv_rows(
+    database: Database, kind: str, filters: DashboardFilters
+) -> tuple[list[str], list[dict[str, Any]]]:
+    where, params = _where(filters, include_model=True, alias="r")
+    if kind == "usage":
+        table = "claude_usage"
+        metrics = (
+            "num_model_requests",
+            "input_tokens",
+            "output_tokens",
+            "input_cached_tokens",
+            "input_uncached_tokens",
+            "input_cache_write_tokens",
+        )
+    else:
+        table = "claude_costs"
+        metrics = ("currency", "amount")
+    with database.connect() as connection:
+        cursor = connection.execute(
+            f"""SELECT r.bucket_start, r.bucket_end, r.project_id AS workspace_id,
+                       COALESCE(NULLIF(w.name, ''), r.project_id) AS workspace_name,
+                       r.api_key_id, COALESCE(NULLIF(k.name, ''), r.api_key_id) AS api_key_name,
+                       r.product, r.model, r.service_tier, {", ".join(metrics)}
+                FROM {table} r
+                LEFT JOIN claude_workspaces w ON w.id = r.project_id
+                LEFT JOIN claude_api_keys k ON k.id = r.api_key_id
+                WHERE {where}
+                ORDER BY r.bucket_start DESC, r.project_id, r.product, r.model""",  # noqa: S608
+            params,
+        )
+        columns = [column[0] for column in cursor.description]
+        rows = _rows(cursor)
+    if kind == "costs":
+        for row in rows:
+            row["amount"] = format(Decimal(row["amount"]) / CLAUDE_USD_SCALE, "f")
+    return columns, rows
+
+
 def _where(
     filters: DashboardFilters, *, include_model: bool, alias: str = ""
 ) -> tuple[str, list[Any]]:
@@ -280,9 +397,13 @@ def _where(
         if value:
             clauses.append(f"{prefix}{column} = ?")
             params.append(value)
-    if include_model and filters.model:
-        clauses.append(f"{prefix}model = ?")
-        params.append(filters.model)
+    for column, value in (
+        ("model", filters.model if include_model else ""),
+        ("product", filters.product),
+    ):
+        if value:
+            clauses.append(f"{prefix}{column} = ?")
+            params.append(value)
     return " AND ".join(clauses), params
 
 
