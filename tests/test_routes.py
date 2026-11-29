@@ -2,6 +2,7 @@ import csv
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from hashlib import sha256
 from unittest.mock import patch
 
 import httpx
@@ -43,6 +44,42 @@ async def test_dashboard_and_empty_api(tmp_path):
 
     assert response.status_code == 200
     assert response.json()["summary"]["usage"]["requests"] == 0
+
+
+async def test_dashboard_asset_urls_follow_file_content(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.main.STATIC_DIR", tmp_path)
+    monkeypatch.setattr("app.routes.STATIC_DIR", tmp_path)
+    assets = {
+        "app.css": b"body {}",
+        "chart.umd.min.js": b"/* chart */",
+        "dashboard.js": b"/* v1 */",
+    }
+    for filename, content in assets.items():
+        (tmp_path / filename).write_bytes(content)
+    original_urls = {
+        filename: f"/static/{filename}?v={sha256(content).hexdigest()[:16]}"
+        for filename, content in assets.items()
+    }
+
+    async with client_for(tmp_path) as client:
+        dashboard = await client.get("/")
+        claude = await client.get("/claude")
+        assert dashboard.status_code == claude.status_code == 200
+        for url in original_urls.values():
+            assert url in dashboard.text
+            assert url in claude.text
+
+        updated_content = b"/* v2 */"
+        (tmp_path / "dashboard.js").write_bytes(updated_content)
+        updated_page = await client.get("/")
+        updated_url = f"/static/dashboard.js?v={sha256(updated_content).hexdigest()[:16]}"
+        assert updated_url in updated_page.text
+        assert original_urls["dashboard.js"] not in updated_page.text
+        for filename in ("app.css", "chart.umd.min.js"):
+            assert original_urls[filename] in updated_page.text
+        asset = await client.get(updated_url)
+        assert asset.status_code == 200
+        assert asset.content == updated_content
 
 
 @pytest.mark.parametrize(

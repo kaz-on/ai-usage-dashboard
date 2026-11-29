@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AI Usage Dashboard</title>
-  <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
+  <link rel="stylesheet" href="{{ static_url(request, 'app.css') }}">
 </head>
 <body>
   <header class="topbar">
@@ -140,7 +140,7 @@
       <p id="sync-detail"></p>
     </footer>
   </main>
-  <script src="{{ url_for('static', path='/chart.umd.min.js') }}" defer></script>
-  <script src="{{ url_for('static', path='/dashboard.js') }}" defer></script>
+  <script src="{{ static_url(request, 'chart.umd.min.js') }}" defer></script>
+  <script src="{{ static_url(request, 'dashboard.js') }}" defer></script>
 </body>
 </html>

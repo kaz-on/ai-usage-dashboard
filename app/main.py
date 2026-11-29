@@ -9,6 +9,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from app import STATIC_DIR
 from app.claude_client import ClaudeClient
 from app.claude_sync import ClaudeSyncService, claude_sync_range
 from app.config import Settings, get_settings
@@ -129,7 +130,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sync_task = None
     app.state.claude_sync_service = None
     app.state.claude_sync_task = None
-    app.mount("/static", StaticFiles(directory="app/static"), name="static")
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     app.include_router(router)
 
     @app.get("/healthz")

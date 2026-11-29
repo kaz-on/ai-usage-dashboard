@@ -4,11 +4,13 @@ import asyncio
 import csv
 import io
 from datetime import UTC, date, datetime, timedelta
+from hashlib import file_digest
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 
+from app import STATIC_DIR
 from app.claude_sync import claude_sync_range
 from app.queries import (
     DashboardFilters,
@@ -23,9 +25,18 @@ router = APIRouter()
 templates = Jinja2Templates(directory="app/templates")
 
 
+def static_url(request: Request, filename: str) -> str:
+    with (STATIC_DIR / filename).open("rb") as asset:
+        version = file_digest(asset, "sha256").hexdigest()[:16]
+    return str(request.url_for("static", path=filename).include_query_params(v=version))
+
+
+templates.env.globals["static_url"] = static_url
+
+
 @router.get("/", response_class=HTMLResponse)
 @router.get("/claude", response_class=HTMLResponse)
-async def dashboard(
+def dashboard(
     request: Request,
     date_from: str | None = Query(default=None, alias="from"),
     date_to: str | None = Query(default=None, alias="to"),
