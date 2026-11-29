@@ -9,9 +9,11 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from app.claude_client import ClaudeClient
+from app.claude_sync import ClaudeSyncService, claude_sync_range
 from app.config import Settings, get_settings
 from app.database import Database
-from app.mock_client import MockUsageClient
+from app.mock_client import MockClaudeClient, MockUsageClient
 from app.openai_client import OpenAIUsageClient
 from app.routes import router
 from app.sync import SyncService, default_sync_range
@@ -49,8 +51,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except Exception:
                 logger.exception("Scheduled synchronization failed")
 
-        if app.state.sync_service:
+        claude_client = None
+        if app_settings.mock_mode:
+            claude_client = MockClaudeClient()
+        elif app_settings.anthropic_admin_key:
+            claude_client = ClaudeClient(app_settings.anthropic_admin_key)
+        claude_service = ClaudeSyncService(database, claude_client) if claude_client else None
+        app.state.claude_sync_service = claude_service
+
+        async def run_claude_sync() -> None:
+            if claude_service is None or claude_service.is_running:
+                return
+            try:
+                start, end = claude_sync_range(
+                    database, app_settings.initial_history_days, app_settings.sync_lookback_days
+                )
+                await claude_service.sync(start, end)
+            except Exception:
+                logger.exception("Claude synchronization failed")
+
+        async def schedule_claude_sync() -> None:
+            task = app.state.claude_sync_task
+            if task is None or task.done():
+                app.state.claude_sync_task = asyncio.create_task(run_claude_sync())
+
+        if app.state.sync_service or claude_service:
             scheduler = AsyncIOScheduler(timezone=app_settings.timezone)
+        if scheduler and app.state.sync_service:
             scheduler.add_job(
                 run_scheduled_sync,
                 "interval",
@@ -58,9 +85,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 max_instances=1,
                 coalesce=True,
             )
-            scheduler.start()
             initial_task = asyncio.create_task(run_scheduled_sync())
             app.state.sync_task = initial_task
+        if scheduler and claude_service:
+            scheduler.add_job(
+                schedule_claude_sync,
+                "interval",
+                minutes=app_settings.sync_interval_minutes,
+                max_instances=1,
+                coalesce=True,
+            )
+            await schedule_claude_sync()
+        if scheduler:
+            scheduler.start()
         try:
             yield
         finally:
@@ -75,6 +112,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 active_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await active_task
+            claude_task = app.state.claude_sync_task
+            if claude_task is not None and not claude_task.done():
+                claude_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await claude_task
+            if isinstance(claude_client, ClaudeClient):
+                await claude_client.aclose()
             if isinstance(client, OpenAIUsageClient):
                 await client.aclose()
 
@@ -83,6 +127,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.database = database
     app.state.sync_service = None
     app.state.sync_task = None
+    app.state.claude_sync_service = None
+    app.state.claude_sync_task = None
     app.mount("/static", StaticFiles(directory="app/static"), name="static")
     app.include_router(router)
 

@@ -100,6 +100,54 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     record_count INTEGER NOT NULL DEFAULT 0,
     error_message TEXT
 );
+
+CREATE TABLE IF NOT EXISTS claude_usage (
+    bucket_start INTEGER NOT NULL,
+    bucket_end INTEGER NOT NULL,
+    project_id TEXT NOT NULL,
+    api_key_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    product TEXT NOT NULL,
+    service_tier TEXT NOT NULL,
+    num_model_requests INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    input_cached_tokens INTEGER NOT NULL,
+    input_uncached_tokens INTEGER NOT NULL,
+    input_cache_write_tokens INTEGER NOT NULL,
+    PRIMARY KEY (bucket_start, project_id, api_key_id, model, product, service_tier)
+);
+
+CREATE TABLE IF NOT EXISTS claude_costs (
+    bucket_start INTEGER NOT NULL,
+    bucket_end INTEGER NOT NULL,
+    project_id TEXT NOT NULL,
+    api_key_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    product TEXT NOT NULL,
+    service_tier TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    PRIMARY KEY (bucket_start, project_id, api_key_id, model, product, service_tier, currency)
+);
+
+CREATE TABLE IF NOT EXISTS claude_workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS claude_api_keys (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    project_id TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS claude_coverage (
+    endpoint TEXT NOT NULL,
+    bucket_start INTEGER NOT NULL,
+    refreshed_at INTEGER NOT NULL,
+    PRIMARY KEY (endpoint, bucket_start)
+);
 """
 
 

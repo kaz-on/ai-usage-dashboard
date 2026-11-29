@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from app.claude_client import DAY, ClaudeReport, ReportKind
+
 SECONDS_PER_DAY = 86_400
 
 
@@ -116,3 +118,55 @@ def _bucket(start: int, results: list[dict[str, Any]]) -> dict[str, Any]:
         "end_time": start + SECONDS_PER_DAY,
         "results": results,
     }
+
+
+class MockClaudeClient:
+    async def workspaces(self) -> list[dict[str, Any]]:
+        return [
+            {"id": "wrkspc_demo_app", "name": "Application"},
+            {"id": "wrkspc_demo_code", "name": "Claude Code"},
+        ]
+
+    async def api_keys(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": "apikey_demo_app",
+                "name": "Demo API key",
+                "scope": {"type": "workspace", "workspace_id": "wrkspc_demo_app"},
+            },
+        ]
+
+    async def report(self, kind: ReportKind, start: int, end: int) -> ClaudeReport:
+        rows = []
+        for day in range(start, end, DAY):
+            for index, (workspace, product, model) in enumerate(
+                (
+                    ("app", "messages_api", "claude-sonnet"),
+                    ("app", "message_batches_api", "claude-haiku"),
+                    ("code", "claude_code", "claude-opus"),
+                )
+            ):
+                factor = 10 + (day // DAY + index * 13) % 30
+                row = {
+                    "starting_at": datetime.fromtimestamp(day, UTC).isoformat(),
+                    "ending_at": datetime.fromtimestamp(day + DAY, UTC).isoformat(),
+                    "group": {
+                        "workspace_id": f"wrkspc_demo_{workspace}",
+                        "api_key_id": "apikey_demo_app" if workspace == "app" else None,
+                        "product": product,
+                        "model": model,
+                        "service_tier": "batch" if index == 1 else "standard",
+                    },
+                }
+                if kind == "cost":
+                    row["cost"] = {"currency": "USD", "amount": f"{factor * (index + 1)}.230000"}
+                else:
+                    row["usage"] = {
+                        "requests": factor,
+                        "uncached_input_tokens": factor * 300,
+                        "output_tokens": factor * 150,
+                        "cache_read_input_tokens": factor * 600,
+                        "cache_creation": {"ephemeral_5m_input_tokens": factor * 100},
+                    }
+                rows.append(row)
+        return ClaudeReport(rows, end)
