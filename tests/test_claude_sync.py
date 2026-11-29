@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
@@ -7,6 +8,7 @@ from app.claude_client import DAY, GROUPS, ClaudeClient, ClaudeReport, ReportKin
 from app.claude_sync import ClaudeSyncService, claude_sync_range
 from app.database import Database
 from app.mock_client import MockClaudeClient
+from app.queries import DashboardFilters, get_dashboard_data
 
 START = timestamp("2026-10-01T00:00:00Z")
 
@@ -89,9 +91,41 @@ async def test_sync_batches_days_and_preserves_data_on_missing_snapshot_or_failu
         assert connection.execute("SELECT COUNT(*) FROM claude_coverage").fetchone()[0] == 64
 
 
-def test_sync_range_uses_closed_days_and_clamps_to_analytics_limits(tmp_path):
+def test_sync_range_includes_today_and_clamps_to_analytics_limits(tmp_path):
     database = Database(tmp_path / "dashboard.db")
     database.initialize()
     start, end = claude_sync_range(database, 500, 3, now=datetime(2026, 10, 2, 10, tzinfo=UTC))
     assert start == timestamp("2026-01-01T00:00:00Z")
-    assert end == START + DAY
+    assert end == START + 2 * DAY
+
+
+async def test_partial_utc_day_is_counted_in_totals_and_replaced_on_refresh(tmp_path):
+    database = Database(tmp_path / "dashboard.db")
+    database.initialize()
+    end = START + 2 * DAY
+    today = end - DAY
+    watermark = today + 6 * 3600
+
+    class PartialClient(MockClaudeClient):
+        async def report(self, kind: ReportKind, start: int, end: int) -> ClaudeReport:
+            report = await super().report(kind, start, end)
+            return replace(report, refreshed_at=watermark)
+
+    client = PartialClient()
+    service = ClaudeSyncService(database, client)
+    await service.sync(START, end)
+
+    data = get_dashboard_data(database, DashboardFilters(today, end), claude=True)
+    assert data["summary"]["usage"]["requests"] > 0
+    assert data["summary"]["costs"][0]["amount"] > 0
+    for kind in ("cost", "usage"):
+        assert data["coverage"][kind]["fetched_days"] == 1
+        assert data["coverage"][kind]["complete_days"] == 0
+
+    watermark = end
+    await service.sync(START, end)
+
+    updated = get_dashboard_data(database, DashboardFilters(today, end), claude=True)
+    assert updated["summary"] == data["summary"]
+    assert updated["coverage"]["cost"]["complete_days"] == 1
+    assert updated["coverage"]["usage"]["complete_days"] == 1

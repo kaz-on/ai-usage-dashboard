@@ -137,8 +137,9 @@ class MockClaudeClient:
         ]
 
     async def report(self, kind: ReportKind, start: int, end: int) -> ClaudeReport:
+        refreshed_at = min(end, int(datetime.now(UTC).timestamp()))
         rows = []
-        for day in range(start, end, DAY):
+        for day in range(start, refreshed_at, DAY):
             for index, (workspace, product, model) in enumerate(
                 (
                     ("app", "messages_api", "claude-sonnet"),
@@ -169,4 +170,4 @@ class MockClaudeClient:
                         "cache_creation": {"ephemeral_5m_input_tokens": factor * 100},
                     }
                 rows.append(row)
-        return ClaudeReport(rows, end)
+        return ClaudeReport(rows, refreshed_at if refreshed_at > start else None)

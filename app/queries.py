@@ -161,7 +161,8 @@ def get_dashboard_data(
                 row["endpoint"]: dict(row)
                 for row in connection.execute(
                     """SELECT endpoint, MAX(refreshed_at) AS refreshed_at,
-                              SUM(refreshed_at >= bucket_start + ?) AS complete_days
+                              SUM(refreshed_at >= bucket_start + ?) AS complete_days,
+                              COUNT(*) AS fetched_days
                        FROM claude_coverage WHERE bucket_start >= ? AND bucket_start < ?
                        GROUP BY endpoint""",
                     (DAY, filters.start_time, filters.end_time),

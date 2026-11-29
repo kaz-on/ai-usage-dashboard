@@ -98,6 +98,7 @@ interface SyncStatus {
 interface ClaudeCoverage {
   refreshed_at: number;
   complete_days: number;
+  fetched_days: number;
 }
 
 interface DashboardData {

@@ -21,7 +21,8 @@ def claude_sync_range(
 ) -> tuple[int, int]:
     now = (now or datetime.now(UTC)).astimezone(UTC)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = int(today.timestamp())
+    today_start = int(today.timestamp())
+    end = today_start + DAY
     with database.connect() as connection:
         complete = connection.execute(
             """SELECT MAX(bucket_start) FROM claude_coverage
@@ -33,12 +34,13 @@ def claude_sync_range(
                WHERE endpoint = 'claude' AND status = 'success'"""
         ).fetchone()[0]
 
-    start = end - min(history_days if len(complete) < len(REPORTS) else lookback_days, 365) * DAY
+    days = history_days if len(complete) < len(REPORTS) else lookback_days
+    start = today_start - min(days, 365) * DAY
     if len(complete) == len(REPORTS):
         start = min(start, min(row[0] for row in complete) + DAY)
         # Reconcile open months once per UTC day. The preceding month can still
         # change through the first week of the current month.
-        if last_success is None or last_success < end:
+        if last_success is None or last_success < today_start:
             month_start = today.replace(day=1)
             if today.day <= 8:
                 month_start = (month_start - timedelta(days=1)).replace(day=1)
@@ -46,7 +48,7 @@ def claude_sync_range(
 
     # The oldest eligible UTC midnight may be less than 365 days behind today.
     earliest = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp())
-    return max(start, earliest, end - 364 * DAY), end
+    return max(start, earliest, today_start - 364 * DAY), end
 
 
 def _report_row(row: dict[str, Any], kind: ReportKind) -> tuple[Any, ...]:

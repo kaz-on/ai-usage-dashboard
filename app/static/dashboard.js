@@ -655,7 +655,12 @@ function renderCoverage(data) {
   const costDays = data.coverage?.cost?.complete_days || 0;
   const usageDays = data.coverage?.usage?.complete_days || 0;
   warning.hidden = costDays === days && usageDays === days;
-  warning.textContent = `選択期間に未反映または未取得の日があります。反映済みは料金 ${costDays}/${days} 日、利用量 ${usageDays}/${days} 日です。Claude は UTC で終了した日を取得します。`;
+  const hasPartialDay = (data.coverage?.cost?.fetched_days || 0) > costDays
+    || (data.coverage?.usage?.fetched_days || 0) > usageDays;
+  const coverage = `全時間帯が反映済み（UTC）: 料金 ${costDays}/${days} 日、利用量 ${usageDays}/${days} 日。`;
+  warning.textContent = hasPartialDay
+    ? `${coverage} 反映途中の日も、取得済みの分を集計に含めています。`
+    : `${coverage} 選択期間に未反映または未取得の日があります。`;
 }
 
 /** @param {DashboardData} data */

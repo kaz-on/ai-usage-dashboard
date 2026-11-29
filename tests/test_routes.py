@@ -116,7 +116,10 @@ async def test_claude_all_products_and_filters_apply_to_usage_costs_and_csv(tmp_
         ) as client:
             # Use a finished UTC day so the test is independent of host timezone.
             with app.state.database.connect() as connection:
-                day = connection.execute("SELECT MAX(bucket_start) FROM claude_usage").fetchone()[0]
+                day = connection.execute(
+                    """SELECT MAX(bucket_start) FROM claude_coverage
+                       WHERE endpoint = 'usage' AND refreshed_at >= bucket_start + 86400"""
+                ).fetchone()[0]
                 # Sandbox charges and other mixed usage can lack a product.
                 connection.execute(
                     """UPDATE claude_costs SET product = '' WHERE

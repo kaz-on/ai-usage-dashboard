@@ -114,7 +114,7 @@ Docker の場合は `docker compose up -d --build` で反映し、Claude タブ�
 
 Claude は [Usage and Cost Analytics API（ベータ）](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api) で、組織に計上された Claude Code を含む全製品を取得します。料金は割引後・クレジット適用前の USD です。Priority Tier の契約料は別途請求されます。Claude.ai のサブスクリプション枠での利用は、そのプラン側で確認してください。
 
-同期は UTC で終了した日が対象です。初回は `INITIAL_HISTORY_DAYS` 日を取得し、API が提供する履歴（2026年1月1日以降かつ直近365日）に収めます。定期同期では直近の日を取得し、日次で月末精算による修正も取り込みます。Anthropic 側の反映には通常4時間、最大24時間かかります。画面では料金と利用量の反映済み日数とデータ更新時刻を確認できます。
+同期は UTC の当日分を含みます。当日など反映途中の日は、Anthropic 側で取得できた分を集計に含めます。初回は `INITIAL_HISTORY_DAYS` 日を取得し、API が提供する履歴（2026年1月1日以降かつ直近365日）に収めます。定期同期では直近の日を取得し、日次で月末精算による修正も取り込みます。Anthropic 側の反映には通常4時間、最大24時間かかります。画面では料金と利用量について、全時間帯が反映済みの日数とデータ更新時刻を確認できます。
 
 ## LAN内の特定IPで待ち受ける
 
