@@ -649,18 +649,16 @@ function options(name, values) {
 /** @param {DashboardData} data */
 function renderCoverage(data) {
   const warning = requiredElement("#claude-coverage", HTMLElement);
+  const dayMs = 86_400_000;
+  const today = Math.floor(Date.now() / dayMs) * dayMs;
   const start = Date.parse(appliedParams.get("from") || "");
-  const end = Date.parse(appliedParams.get("to") || "");
-  const days = (end - start) / 86_400_000 + 1;
+  const end = Date.parse(appliedParams.get("to") || "") + dayMs;
+  const pastDays = Math.max(0, (Math.min(end, today) - start) / dayMs);
   const costDays = data.coverage?.cost?.complete_days || 0;
   const usageDays = data.coverage?.usage?.complete_days || 0;
-  warning.hidden = costDays === days && usageDays === days;
-  const hasPartialDay = (data.coverage?.cost?.fetched_days || 0) > costDays
-    || (data.coverage?.usage?.fetched_days || 0) > usageDays;
-  const coverage = `全時間帯が反映済み（UTC）: 料金 ${costDays}/${days} 日、利用量 ${usageDays}/${days} 日。`;
-  warning.textContent = hasPartialDay
-    ? `${coverage} 反映途中の日も、取得済みの分を集計に含めています。`
-    : `${coverage} 選択期間に未反映または未取得の日があります。`;
+  warning.hidden = costDays >= pastDays && usageDays >= pastDays;
+  warning.textContent = warning.hidden ? "" :
+    `過去日に未反映または未取得のデータがあります。反映済み（UTC）は料金 ${Math.min(costDays, pastDays)}/${pastDays} 日、利用量 ${Math.min(usageDays, pastDays)}/${pastDays} 日です。`;
 }
 
 /** @param {DashboardData} data */
