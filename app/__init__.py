@@ -1,4 +1,4 @@
-"""OpenAI usage dashboard application."""
+"""AI usage dashboard application."""
 
 from pathlib import Path
 

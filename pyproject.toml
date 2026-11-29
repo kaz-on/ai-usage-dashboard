@@ -3,9 +3,9 @@ requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "openai-usage-dashboard"
+name = "ai-usage-dashboard"
 version = "0.1.0"
-description = "A lightweight LAN dashboard for OpenAI organization usage and costs"
+description = "A lightweight LAN dashboard for AI API usage and costs"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE", "app/static/CHARTJS-LICENSE.md"]
